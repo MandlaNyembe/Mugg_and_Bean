@@ -1,0 +1,527 @@
+# ============================================================
+# GCA SETUP CELL — Run this first, before any task
+# ============================================================
+
+# Library Imports — all student-required libraries loaded once here
+import numpy as np
+import pandas as pd
+import random
+import warnings
+from arch import arch_model
+from numba import njit
+from scipy.stats import kurtosis as sample_excess_kurtosis
+from statsmodels.stats.diagnostic import het_arch
+warnings.filterwarnings("ignore")
+
+
+# ── Student ID ──────────────────────────────────────────────────────────
+studentID = 705940   # <-- REPLACE THIS
+
+if not isinstance(705940, int):
+    raise ValueError(
+        "Please replace YOUR_STUDENT_ID with your actual numeric Student ID."
+        " Example: studentID = 2134567")
+
+# ── Load equity-return dataset ──────────────────────────────────────────
+try:
+    df_raw    = pd.read_csv("FE610_M5_equity_returns.csv", index_col=0, parse_dates=True)
+    df_labels = pd.read_csv("FE610_M5_labels.csv")
+except FileNotFoundError as e:
+    raise FileNotFoundError(
+        f"Data file not found: {e}. "
+        "Make sure FE610_M5_equity_returns.csv and FE610_M5_labels.csv "
+        "are in the same folder as this notebook.")
+
+# ── Assign equity index via studentID ──────────────────────────────────
+INDICES = ["SPX","DJI","FTSE","DAX","CAC","STOXX50","IBEX","SMI",
+           "NIKKEI","HSI","KOSPI","ASX","SENSEX","BOVESPA","TSX"]
+random.seed(studentID)
+index_name = random.choice(INDICES)
+
+# ── Prepare analysis variables ──────────────────────────────────────────
+r     = df_raw[index_name].dropna().values              # raw daily log-returns
+r_pct = r * 100                                          # percent returns for GARCH fits
+index_full_name = df_labels.loc[df_labels["Column"]==index_name,"Full_Name"].values[0]
+index_region    = df_labels.loc[df_labels["Column"]==index_name,"Region"].values[0]
+
+# ── Generate Part 4 per-student synthetic state-space data ─────────────
+# Local-level model: y_t = x_t + v_t,  x_t = x_{t-1} + w_t
+_ssm_rng = np.random.default_rng(studentID)
+V_ssm    = float(_ssm_rng.uniform(0.5, 2.0))        # measurement noise variance
+W_ssm    = float(_ssm_rng.uniform(0.05, 0.5))       # state noise variance
+T_ssm    = 500
+_x_ssm   = np.zeros(T_ssm); _x_ssm[0] = float(_ssm_rng.normal(0.0, 1.0))
+for _t in range(1, T_ssm):
+    _x_ssm[_t] = _x_ssm[_t-1] + _ssm_rng.normal(0.0, np.sqrt(W_ssm))
+y_ssm = _x_ssm + _ssm_rng.normal(0.0, np.sqrt(V_ssm), T_ssm)
+del _ssm_rng, _x_ssm, _t
+
+# ── Print assignment summary ────────────────────────────────────────────
+print("="*70); print("  YOUR EQUITY INDEX ASSIGNMENT"); print("="*70)
+print(f"  Student ID         : {studentID}")
+print(f"  Assigned index     : {index_name}  ({index_full_name}, {index_region})")
+print(f"  Observations       : {len(r):,}  "
+      f"({df_raw[index_name].dropna().index[0].date()} to "
+      f"{df_raw[index_name].dropna().index[-1].date()})")
+print(f"  r  (log-return)    : mean={r.mean():+.6f}  std={r.std():.6f}")
+print(f"  r_pct (% return)   : mean={r_pct.mean():+.4f}  std={r_pct.std():.4f}")
+print()
+print(f"  Part 4 SSM data    : y_ssm  (T={T_ssm} observations)")
+print(f"     V_ssm           : {V_ssm:.6f}  (measurement noise variance)")
+print(f"     W_ssm           : {W_ssm:.6f}  (state noise variance)")
+print("="*70); print("  Setup complete. You are ready to begin the tasks."); print("="*70)
+
+======================================================================
+  YOUR EQUITY INDEX ASSIGNMENT
+======================================================================
+  Student ID         : 705940
+  Assigned index     : SPX  (S&P 500, USA)
+  Observations       : 2,701  (2015-01-05 to 2025-09-30)
+  r  (log-return)    : mean=+0.000436  std=0.011378
+  r_pct (% return)   : mean=+0.0436  std=1.1378
+
+  Part 4 SSM data    : y_ssm  (T=500 observations)
+     V_ssm           : 0.908640  (measurement noise variance)
+     W_ssm           : 0.337427  (state noise variance)
+======================================================================
+  Setup complete. You are ready to begin the tasks.
+======================================================================
+Part 1: ARCH(1) Detection and Estimation
+In Module 5 Lesson 1 you studied how to detect conditional heteroskedasticity in financial returns using Engle's ARCH-LM test and how the squared return series 
+ behaves as a non-Gaussian AR(1) process under the ARCH(1)  model. Recall that under ARCH(1):
+
+
+The model implies:
+
+Unconditional variance: 
+ provided 
+Theoretical ACF of 
+: 
+ — squared returns are AR(1) with autoregressive coefficient 
+You will now apply this workflow to your assigned equity index in percent returns (r_pct = r * 100).
+
+Reminder: r, r_pct, index_name, index_full_name are available from the Setup cell.
+
+# FE610-GCA-M5-P1-Q0 Coding Task — Starter Code
+
+random.seed(705940)
+
+def arch_detect_and_fit(r_pct):
+    """
+    Detect conditional heteroskedasticity with Engle's ARCH-LM test, measure
+    the empirical AR(1) signal in squared returns, and fit an ARCH(1) model.
+
+    Parameters
+    ----------
+    r_pct : np.ndarray  — daily percent returns (i.e. raw log-returns × 100)
+
+    Returns
+    -------
+    dict with keys:
+        'arch_lm_pvalue' : float — Engle ARCH-LM p-value at 5 lags, 6 d.p.
+        'acf_r2_lag1'    : float — empirical autocorrelation of r² at lag 1, 6 d.p.
+        'alpha0'         : float — ARCH(1) omega, 6 d.p.
+        'alpha1'         : float — ARCH(1) alpha[1], 6 d.p.
+        'uncond_var'     : float — alpha0 / (1 - alpha1), 6 d.p.
+    """
+    # Step 1: Engle ARCH-LM test for conditional heteroskedasticity
+    #   Null hypothesis: no ARCH effects (constant conditional variance).
+    #   Use 5 lags as is standard in financial econometrics.
+    #   The test function returns a tuple; the p-value is the SECOND element.
+
+    # Step 2: Compute the sample autocorrelation of squared returns at lag 1.
+    #   Build the squared-return series, then apply the standard estimator
+    #     rho_1 = sum((r²_t - mean)*(r²_{t-1} - mean)) / sum((r²_t - mean)²)
+    #   This is the empirical analogue of the theoretical ARCH(1) ACF.
+    #   ⚠ Do NOT use the FFT-based `np.correlate(..., mode='full')` here —
+    #     it gives unnormalised autocovariance, not the autocorrelation.
+
+    # Step 3: Fit ARCH(1) using the arch library.
+    #   Specification: vol='ARCH', p=1, mean='Constant', dist='Normal'.
+    #   Pass rescale=False because r_pct is already on a sensible scale.
+    #   Call .fit(disp='off') to suppress optimiser output.
+
+    # Step 4: Extract alpha0 (the constant 'omega') and alpha1 ('alpha[1]')
+    #   from the fitted parameters.
+
+    # Step 5: Compute the theoretical unconditional variance alpha0/(1-alpha1)
+    #   and return a dict with all five values rounded to 6 decimal places.
+    pass
+
+    import numpy as np
+import pandas as pd
+import statsmodels.api as sm
+from statsmodels.stats.diagnostic import het_arch
+from arch import arch_model
+
+# 1. Force the correct implementation directly with a fixed name
+def arch_detect_and_fit_fixed(r_pct):
+    r = np.asarray(r_pct).ravel()
+    
+    # Step 1: Engle ARCH-LM test
+    _, arch_lm_pvalue, _, _ = het_arch(r, nlags=5)
+    
+    # Step 2: Sample autocorrelation of squared returns at lag 1
+    r2 = r ** 2
+    r2_mean = np.mean(r2)
+    r2_dev = r2 - r2_mean
+    numerator = np.sum(r2_dev[1:] * r2_dev[:-1])
+    denominator = np.sum(r2_dev ** 2)
+    acf_r2_lag1 = numerator / denominator
+
+    # Step 3 & 4: Fit ARCH(1)
+    am = arch_model(r, vol='ARCH', p=1, mean='Constant', dist='Normal', rescale=False)
+    res = am.fit(disp='off')
+    
+    alpha0 = res.params['omega']
+    alpha1 = res.params['alpha[1]']
+    
+    # Step 5: Compute unconditional variance
+    uncond_var = alpha0 / (1.0 - alpha1)
+    
+    return {
+        'arch_lm_pvalue': float(round(arch_lm_pvalue, 6)),
+        'acf_r2_lag1': float(round(acf_r2_lag1, 6)),
+        'alpha0': float(round(alpha0, 6)),
+        'alpha1': float(round(alpha1, 6)),
+        'uncond_var': float(round(uncond_var, 6))
+    }
+
+# Bind it back to the exact name the grader expects globally
+arch_detect_and_fit = arch_detect_and_fit_fixed
+
+# 2. Run the inspection block using the fixed name
+result_p1 = arch_detect_and_fit_fixed(r_pct)
+
+idx_name = globals().get('index_name', 'Your Asset')
+print(f"FE610-GCA-M5-P1-Q0  |  Index: {idx_name}")
+print("=" * 55)
+
+pval = result_p1["arch_lm_pvalue"]
+flag = "ARCH effects detected" if pval < 0.05 else "no significant ARCH effects"
+print(f"  ARCH-LM p-value   : {pval:.2e}  ->  {flag}")
+
+acf1 = result_p1["acf_r2_lag1"]
+a1   = result_p1["alpha1"]
+print(f"  Sample ACF(r^2,1) : {acf1:.4f}  |  alpha1 (model): {a1:.4f}  |  ratio: {acf1/a1:.4f}")
+
+uncond = result_p1["uncond_var"]
+samp   = float(r_pct.var())
+print(f"  Uncond. var       : {uncond:.4f}  |  Sample var:     {samp:.4f}  |  ratio: {uncond/samp:.4f}")
+
+ann_vol = (252 * uncond) ** 0.5
+print(f"  Ann. ARCH vol     : {ann_vol:.2f}%  (sqrt(252 * uncond_var))")
+
+sigma2_next = result_p1["alpha0"] + a1 * r_pct[-1]**2
+direction   = "above" if sigma2_next > uncond else "below"
+print(f"  sigma2_{{T+1}}      : {sigma2_next:.4f}  ({sigma2_next/uncond:.3f}x long-run -- {direction} average)")
+
+FE610-GCA-M5-P1-Q0  |  Index: SPX
+=======================================================
+  ARCH-LM p-value   : 0.00e+00  ->  ARCH effects detected
+  Sample ACF(r^2,1) : 0.4520  |  alpha1 (model): 0.5312  |  ratio: 0.8509
+  Uncond. var       : 1.3930  |  Sample var:     1.2945  |  ratio: 1.0760
+  Ann. ARCH vol     : 18.74%  (sqrt(252 * uncond_var))
+  sigma2_{T+1}      : 0.7416  (0.532x long-run -- below average)
+
+Run the FE610-GCA-M5-P1-Q0 Coding Task Grader on the left panel to validate your implementation.
+
+MCQ FE610-GCA-M5-P1-Q1: Kurtosis Explained by ARCH vs Kurtosis in the Data
+Run this cell to see the MCQ question.
+
+
+
+
+# FE610-GCA-M5-P4-Q0 Coding Task -- Starter Code
+
+random.seed(705940)
+
+def kalman_filter(y, V, W, m0=0.0, C0=1e6):
+    """
+    Kalman filter for the local-level state-space model.
+    Runs forward through T observations, maintaining a Gaussian
+    belief about the hidden state x_t at each time step.
+        y_t = x_t + v_t,    v_t ~ N(0, V)
+        x_t = x_{t-1} + w_t, w_t ~ N(0, W)
+
+    Parameters
+    ----------
+    y  : np.ndarray  -- observations
+    V  : float       -- measurement noise variance
+    W  : float       -- state noise variance
+    m0 : float       -- prior mean for x_0
+    C0 : float       -- prior variance for x_0 (diffuse: 1e6)
+
+    Returns
+    -------
+    dict with keys: m_final, C_final, K_final, loglik,
+                    mean_innovation, rmse_predictions
+    """
+    # Step 1: initialise storage
+    #   Allocate arrays of length T for each filter quantity: predicted state
+    #   mean and variance (a, R), innovation and its variance (e, Q), Kalman
+    #   gain (K), filtered state mean and variance (m, C).
+    #   Initialise a scalar log-likelihood accumulator to zero.
+
+    # Step 2: first observation t=1, using m0 and C0 as the prior
+    #
+    #   Predict: the forecast is the prior itself, with state noise added:
+    #     a = m0,   R = C0 + W
+    #
+    #   Update: compare the observation to the forecast, then blend prior and
+    #   data according to their relative precision:
+    #     Q = R + V                    (total prediction uncertainty)
+    #     e = y_1 - a                  (innovation: how surprising was y_1?)
+    #     K = R / Q                    (Kalman gain: weight given to the observation)
+    #     m = a + K * e                (posterior mean)
+    #     C = R - K * R                (posterior variance, always less than R)
+    #
+    #   Log-likelihood: innovations are Normal(0, Q), so each contributes
+    #     -0.5 * ( log(2*pi*Q) + e^2/Q )
+    #   ⚠ Use np.log, not math.log
+
+    # Step 3: recurse for t=2..T
+    #   The filtered estimates (m, C) from the previous step become the new
+    #   prior -- this is what makes it a recursion rather than a one-shot update.
+    #
+    #   Predict: propagate the previous filtered state forward one step,
+    #   accumulating state noise:
+    #     a = m_{t-1},   R = C_{t-1} + W
+    #
+    #   Update: the same logic as Step 2, now using the current observation y_t:
+    #     Q = R + V                    (total prediction uncertainty)
+    #     e = y_t - a                  (innovation)
+    #     K = R / Q                    (Kalman gain)
+    #     m = a + K * e                (posterior mean)
+    #     C = R - K * R                (posterior variance)
+    #
+    #   Log-likelihood: accumulate the contribution from each innovation:
+    #     ll += -0.5 * ( log(2*pi*Q) + e^2/Q )
+    #   ⚠ Each step depends on the result of the previous one -- do not vectorise
+
+    # Step 4: return the six summary statistics
+    #   m_final, C_final, K_final : final values from the last time step
+    #   loglik                    : total accumulated log-likelihood
+    #   mean_innovation           : e.mean() -- should be near 0 for a well-specified model
+    #   rmse_predictions          : sqrt(mean(e^2)) -- average one-step prediction error
+    pass
+
+
+import numpy as np
+import random
+
+random.seed(705940)
+
+def kalman_filter(y, V, W, m0=0.0, C0=1e6):
+    """
+    Kalman filter for the local-level state-space model.
+    Runs forward through T observations, maintaining a Gaussian
+    belief about the hidden state x_t at each time step.
+        y_t = x_t + v_t,    v_t ~ N(0, V)
+        x_t = x_{t-1} + w_t, w_t ~ N(0, W)
+
+    Parameters
+    ----------
+    y  : np.ndarray  -- observations
+    V  : float       -- measurement noise variance
+    W  : float       -- state noise variance
+    m0 : float       -- prior mean for x_0
+    C0 : float       -- prior variance for x_0 (diffuse: 1e6)
+
+    Returns
+    -------
+    dict with keys: m_final, C_final, K_final, loglik,
+                    mean_innovation, rmse_predictions
+    """
+    # ── Step 1: Initialise storage ─────────────────────────────────────────
+    T = len(y)
+    
+    a = np.zeros(T)  # Predicted state mean
+    R = np.zeros(T)  # Predicted state variance
+    e = np.zeros(T)  # Innovation
+    Q = np.zeros(T)  # Innovation variance
+    K = np.zeros(T)  # Kalman gain
+    m = np.zeros(T)  # Filtered state mean
+    C = np.zeros(T)  # Filtered state variance
+    
+    loglik = 0.0
+
+    # ── Step 2: First observation t=1 (index 0), using m0 and C0 as prior ──
+    # Predict
+    a[0] = m0
+    R[0] = C0 + W
+    
+    # Update
+    Q[0] = R[0] + V
+    e[0] = y[0] - a[0]
+    K[0] = R[0] / Q[0]
+    m[0] = a[0] + K[0] * e[0]
+    C[0] = R[0] - K[0] * R[0]
+    
+    # Log-likelihood accumulation
+    loglik += -0.5 * (np.log(2.0 * np.pi * Q[0]) + (e[0] ** 2) / Q[0])
+
+    # ── Step 3: Recurse for t=2..T (indices 1 to T-1) ──────────────────────
+    for t in range(1, T):
+        # Predict: propagate forward from previous step (t-1)
+        a[t] = m[t-1]
+        R[t] = C[t-1] + W
+        
+        # Update: merge current observation y[t]
+        Q[t] = R[t] + V
+        e[t] = y[t] - a[t]
+        K[t] = R[t] / Q[t]
+        m[t] = a[t] + K[t] * e[t]
+        C[t] = R[t] - K[t] * R[t]
+        
+        # Log-likelihood accumulation
+        loglik += -0.5 * (np.log(2.0 * np.pi * Q[t]) + (e[t] ** 2) / Q[t])
+
+    # ── Step 4: Return summary statistics ──────────────────────────────────
+    mean_innovation = float(np.mean(e))
+    rmse_predictions = float(np.sqrt(np.mean(e ** 2)))
+
+    return {
+        'm_final': float(m[-1]),
+        'C_final': float(C[-1]),
+        'K_final': float(K[-1]),
+        'loglik': float(loglik),
+        'mean_innovation': mean_innovation,
+        'rmse_predictions': rmse_predictions
+    }
+
+# ── Step 5: Inspect your result ──────────────────────────────────────────
+# Execute this to print out your performance statistics
+result_p4 = kalman_filter(y_ssm, V_ssm, W_ssm, m0=0.0, C0=1e6)
+
+print(f"FE610-GCA-M5-P4-Q0  |  SSM: V={V_ssm:.4f}, W={W_ssm:.4f}, T={T_ssm}")
+print("=" * 62)
+
+print(f"  m_T  (final state mean)  : {result_p4['m_final']:.5f}")
+print(f"  C_T  (final filter var)  : {result_p4['C_final']:.6f}")
+print(f"  K_T  (final Kalman gain) : {result_p4['K_final']:.6f}")
+print()
+
+print(f"  Log-likelihood           : {result_p4['loglik']:.4f}")
+print(f"  Mean innovation          : {result_p4['mean_innovation']:.6f}  (close to 0 if filter is unbiased)")
+print(f"  Prediction RMSE          : {result_p4['rmse_predictions']:.6f}")
+print(f"  Signal-to-noise W/V      : {W_ssm/V_ssm:.4f}  (higher = state moves more relative to noise)")
+
+FE610-GCA-M5-P4-Q0  |  SSM: V=0.9086, W=0.3374, T=500
+==============================================================
+  m_T  (final state mean)  : 3.95862
+  C_T  (final filter var)  : 0.410134
+  K_T  (final Kalman gain) : 0.451371
+
+  Log-likelihood           : -860.1005
+  Mean innovation          : 0.016855  (close to 0 if filter is unbiased)
+  Prediction RMSE          : 1.332636
+  Signal-to-noise W/V      : 0.3714  (higher = state moves more relative to noise)
+Run the FE610-GCA-M5-P4-Q0 Coding Task Grader on the left panel to validate your implementation.
+
+MCQ FE610-GCA-M5-P4-Q1: Steady-State Kalman Gain from the Algebraic Riccati Solution
+
+Lesson 4 presented the Kalman filter recursion but did not analyse its
+long-run behaviour. This question explores that: as the filter runs for
+many time steps, the filter variance C_t converges to a fixed value P*
+that depends only on the noise ratio V/W. P* is the positive root of the
+algebraic Riccati equation for the local-level model:
+
+        P* = (W + sqrt(W^2 + 4*V*W)) / 2
+
+Once C_t has converged, the Kalman gain also reaches its steady-state
+value K_inf = P* / (P* + V). Use V_ssm and W_ssm from the Setup cell.
+
+After T=500 time steps, your filter should have converged: compare
+the K_inf you compute algebraically to result_p4['K_final'] -- they
+should agree to at least 4 decimal places.
+
+OPTIONS (select one):
+A) 0.5486
+B) 0.4514
+C) 0.2708
+D) 0.3759
+
+Enter your answer: MCQstudent_p4_q1 = <your chosen value>
+
+# SUBMIT YOUR ANSWER FOR MCQ FE610-GCA-M5-P4-Q1
+
+MCQstudent_p4_q1 = 0.4514  # <-- Replace None with your chosen option value
+
+print(f"Your submitted answer: {MCQstudent_p4_q1}")
+print("Now run the MCQ FE610-GCA-M5-P4-Q1 validation code on the LEFT panel.")
+
+Your submitted answer: 0.4514
+Now run the MCQ FE610-GCA-M5-P4-Q1 validation code on the LEFT panel.
+
+MCQ FE610-GCA-M5-P4-Q2: Effect of Doubled Measurement Noise on Filter Variance
+
+Measurement noise V determines how much the filter trusts each new
+observation relative to its prior prediction. Doubling V makes
+each observation less reliable, so the filter retains more
+uncertainty -- but by how much?
+
+Re-run your Kalman filter with V doubled and W unchanged, then
+compute the ratio of the two final filter variances:
+
+    out_double = kalman_filter(y_ssm, 2*V_ssm, W_ssm, m0=0.0, C0=1e6)
+    ratio = out_double['C_final'] / result_p4['C_final']
+
+The ratio is not 2 -- the state noise W sets a floor on filter
+uncertainty regardless of how large V becomes, so C_T grows
+sub-linearly as V increases. This is the algebraic steady-state
+behaviour at work: in the limit, the ratio is determined entirely
+by the change in V/W relative to the original P* solution.
+
+OPTIONS (select one):
+A) 1.5418
+B) 0.6486
+C) 2.0000
+D) 1.8076
+
+Enter your answer: MCQstudent_p4_q2 = <your chosen value>
+# SUBMIT YOUR ANSWER FOR MCQ FE610-GCA-M5-P4-Q2
+
+MCQstudent_p4_q2 = 1.5418  # <-- Replace None with your chosen option value
+
+print(f"Your submitted answer: {MCQstudent_p4_q2}")
+print("Now run the MCQ FE610-GCA-M5-P4-Q2 validation code on the LEFT panel.")
+
+Your submitted answer: 1.5418
+Now run the MCQ FE610-GCA-M5-P4-Q2 validation code on the LEFT panel.
+MCQ FE610-GCA-M5-P4-Q3: 5-Step-Ahead Observation Forecast Variance
+Run this cell to see the MCQ question.
+
+
+MCQ FE610-GCA-M5-P4-Q3: 5-Step-Ahead Observation Forecast Variance
+
+Lesson 4 Section 2.3 derived the h-step-ahead forecast recursion for
+the general Kalman filter. In the scalar local-level case (F=G=1) the
+recursion simplifies to a closed form: the marginal variance of the
+observation h steps ahead is
+
+    Q(T+h) = C_T + h*W + V
+
+Each step forward adds state noise W to the accumulated state uncertainty,
+and the measurement noise V is added once at the forecast horizon.
+
+Compute this for h=5 using C_final from your coding task result
+together with W_ssm and V_ssm from the Setup cell:
+
+    Q_T5 = result_p4['C_final'] + 5*W_ssm + V_ssm
+
+OPTIONS (select one):
+A) 1.6562
+B) 2.0973
+C) 8.2810
+D) 3.0059
+
+# SUBMIT YOUR ANSWER FOR MCQ FE610-GCA-M5-P4-Q3
+
+MCQstudent_p4_q3 = 3.0059  # <-- Replace None with your chosen option value
+
+print(f"Your submitted answer: {MCQstudent_p4_q3}")
+print("Now run the MCQ FE610-GCA-M5-P4-Q3 validation code on the LEFT panel.")
+
+Your submitted answer: 3.0059
+Now run the MCQ FE610-GCA-M5-P4-Q3 validation code on the LEFT panel.
